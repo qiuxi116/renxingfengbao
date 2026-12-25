@@ -54,7 +54,7 @@ jobs:
               id 'net.neoforged.moddev' version '2.0.78'
           }
 
-          version = '1.3.4'
+          version = '1.3.7'
           group = 'com.example.puredevour'
           base { archivesName = 'puredevour' }
 
@@ -84,10 +84,45 @@ jobs:
           @Mod(PureDevourMod.MODID)
           public class PureDevourMod {
               public static final String MODID = "puredevour";
-              public static final String VERSION = "1.3.4";
+              public static final String VERSION = "1.3.7";
 
               public PureDevourMod() {
                   System.out.println("[PureDevour] 模组已加载，版本 " + VERSION);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/puredevour/DevourCommands.java << 'EOF'
+          package com.example.puredevour;
+
+          import com.mojang.brigadier.arguments.IntegerArgumentType;
+          import net.minecraft.commands.Commands;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.event.RegisterCommandsEvent;
+
+          @EventBusSubscriber(modid = PureDevourMod.MODID)
+          public class DevourCommands {
+              @SubscribeEvent
+              public static void onRegisterCommands(RegisterCommandsEvent event) {
+                  event.getDispatcher().register(
+                      Commands.literal("pdlevel")
+                          .requires(source -> source.hasPermission(2))
+                          .then(Commands.argument("level", IntegerArgumentType.integer(0, 20))
+                              .executes(ctx -> {
+                                  if (ctx.getSource().getEntity() instanceof ServerPlayer player) {
+                                      int level = IntegerArgumentType.getInteger(ctx, "level");
+                                      DevourManager.setLevel(player, level);
+                                      ctx.getSource().sendSuccess(() -> Component.literal("PureDevour 等级已设为 " + level), false);
+                                      return 1;
+                                  }
+                                  ctx.getSource().sendFailure(Component.literal("只能由玩家执行"));
+                                  return 0;
+                              })
+                          )
+                  );
               }
           }
           EOF
@@ -132,13 +167,14 @@ jobs:
           @EventBusSubscriber(modid = PureDevourMod.MODID)
           public class DevourManager {
 
-              public static final float HOLE_RADIUS = 10.0F;        // 黑洞半径 10 格
-              public static final double HEAD_GAP = 2.0D;           // 黑洞下缘离玩家头顶 2 格
-              public static final double ENTITY_RANGE = 20.0D;      // 生物基础拉扯距离
-              public static final double BLOCK_RANGE = 10.0D;       // 方块基础拉扯距离
-              public static final int BASE_LIFE_TICKS = 100;        // 基础 5 秒
-              public static final int LIFE_PER_LEVEL = 10;          // 每级 +0.5 秒
-              public static final int MAX_EFFECT_LEVEL = 10;        // 10 级后吸力/距离/持续时间不再提升
+              public static final float HOLE_RADIUS = 10.0F;
+              public static final float HOLE_RADIUS_PER_LEVEL = 1.0F;
+              public static final double HEAD_GAP = 2.0D;
+              public static final double ENTITY_RANGE = 20.0D;
+              public static final double BLOCK_RANGE = 10.0D;
+              public static final int BASE_LIFE_TICKS = 100;
+              public static final int LIFE_PER_LEVEL = 10;
+              public static final int MAX_EFFECT_LEVEL = 10;
               public static final int MAX_LEVEL = 20;
               public static final int SHRINK_TICKS = 20;
               public static final int COOLDOWN_TICKS = 20;
@@ -160,12 +196,14 @@ jobs:
                   final UUID playerId;
                   final long startTick;
                   final int lifeTicks;
+                  final float radius;
                   final Map<UUID, Integer> capture = new HashMap<>();
 
-                  ActiveCast(UUID playerId, long startTick, int lifeTicks) {
+                  ActiveCast(UUID playerId, long startTick, int lifeTicks, float radius) {
                       this.playerId = playerId;
                       this.startTick = startTick;
                       this.lifeTicks = lifeTicks;
+                      this.radius = radius;
                   }
               }
 
@@ -177,24 +215,27 @@ jobs:
                   if (until != null && now < until) return;
 
                   int eff = effectiveLevel(player);
+                  float radius = holeRadius(eff);
                   int life = BASE_LIFE_TICKS + eff * LIFE_PER_LEVEL;
 
-                  Vec3 center = holeCenter(player);
+                  Vec3 center = holeCenter(player, radius);
                   ServerLevel level = player.serverLevel();
                   level.playSound(null, center.x, center.y, center.z,
                       SoundEvents.EVOKER_PREPARE_ATTACK, SoundSource.PLAYERS, 1.0F, 1.0F);
 
-                  // 纯客户端渲染：客户端跟着这个实体画黑洞
                   PacketDistributor.sendToPlayersTrackingEntityAndSelf(player,
-                      new DevourNetwork.BlackHoleFx(player.getId(), HOLE_RADIUS, life, SHRINK_TICKS));
+                      new DevourNetwork.BlackHoleFx(player.getId(), radius, life, SHRINK_TICKS));
 
-                  ACTIVE.put(pid, new ActiveCast(pid, now, life));
+                  ACTIVE.put(pid, new ActiveCast(pid, now, life, radius));
               }
 
-              // 球心 = 头顶 + 2 格间隙 + 半径，所以球的下缘始终在头顶上方 2 格
-              private static Vec3 holeCenter(ServerPlayer player) {
+              private static float holeRadius(int eff) {
+                  return HOLE_RADIUS + eff * HOLE_RADIUS_PER_LEVEL;
+              }
+
+              private static Vec3 holeCenter(ServerPlayer player, float radius) {
                   return new Vec3(player.getX(),
-                      player.getY() + player.getBbHeight() + HEAD_GAP + HOLE_RADIUS,
+                      player.getY() + player.getBbHeight() + HEAD_GAP + radius,
                       player.getZ());
               }
 
@@ -202,12 +243,23 @@ jobs:
                   return entity instanceof EnderDragon || entity instanceof WitherBoss;
               }
 
-              // 等级：每 200 只生物或 2000 个方块升 1 级，复活会扣 2 级（PD_Penalty）
               public static int level(ServerPlayer player) {
                   var data = player.getPersistentData();
                   int raw = Math.max(data.getInt("PD_Mobs") / 200, data.getInt("PD_Blocks") / 2000);
                   int lvl = raw - data.getInt("PD_Penalty");
                   return Math.max(0, Math.min(MAX_LEVEL, lvl));
+              }
+
+              public static void setLevel(ServerPlayer player, int lvl) {
+                  int clamped = Math.max(0, Math.min(MAX_LEVEL, lvl));
+                  var data = player.getPersistentData();
+                  data.putInt("PD_Mobs", clamped * 200);
+                  data.putInt("PD_Blocks", 0);
+                  data.putInt("PD_Penalty", 0);
+                  data.putInt("PD_ShownLevel", clamped);
+                  applyLevel(player, clamped);
+                  PacketDistributor.sendToPlayersTrackingEntityAndSelf(player,
+                      new DevourNetwork.LevelFx(player.getId(), clamped));
               }
 
               private static int effectiveLevel(ServerPlayer player) {
@@ -219,8 +271,7 @@ jobs:
                   MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
                   if (server == null) return;
 
-                  // 每秒同步一次等级：负责 5 级飞行、10 级复活资格和 20 级命令方块显示
-                  if (server.getTickCount() % 20 == 0) {
+                  if (server.getTickCount() % 10 == 0) {
                       for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                           int lvl = level(p);
                           applyLevel(p, lvl);
@@ -252,13 +303,14 @@ jobs:
                       }
 
                       int eff = effectiveLevel(player);
-                      pullEntities(level, player, cast, eff);
-                      absorbBlocks(level, player, eff);
+                      float radius = cast.radius;
+                      pullEntities(level, player, cast, eff, radius);
+                      absorbBlocks(level, player, eff, radius);
                   }
               }
 
-              private static void pullEntities(ServerLevel level, ServerPlayer player, ActiveCast cast, int eff) {
-                  Vec3 center = holeCenter(player);
+              private static void pullEntities(ServerLevel level, ServerPlayer player, ActiveCast cast, int eff, float radius) {
+                  Vec3 center = holeCenter(player, radius);
                   double range = ENTITY_RANGE + 2.0D * eff;
                   double force = 1.0D + 0.10D * eff;
 
@@ -274,10 +326,10 @@ jobs:
                       double dist = pos.distanceTo(center);
                       if (dist > range) continue;
 
-                      double near = 1.0D - dist / range;      // 0=最远，1=贴脸
+                      double near = 1.0D - dist / range;
 
-                      double pull = (0.05D + 0.80D * near * near) * force;   // 越近引力越强
-                      double resist = 1.0D - 0.9D * near;                     // 越近自身速度越被削
+                      double pull = (0.05D + 0.80D * near * near) * force;
+                      double resist = 1.0D - 0.9D * near;
 
                       Vec3 dir = center.subtract(pos).normalize();
                       Vec3 velocity = target.getDeltaMovement().scale(resist).add(dir.scale(pull));
@@ -302,12 +354,11 @@ jobs:
                   }
               }
 
-              // 随机挑周围方块吸走：每 tick 限量尝试和限量吸收，避免卡顿
-              private static void absorbBlocks(ServerLevel level, ServerPlayer player, int eff) {
-                  Vec3 center = holeCenter(player);
-                  double reach = HOLE_RADIUS + BLOCK_RANGE + 2.0D * eff;
+              private static void absorbBlocks(ServerLevel level, ServerPlayer player, int eff, float radius) {
+                  Vec3 center = holeCenter(player, radius);
+                  double reach = radius + BLOCK_RANGE + 2.0D * eff;
                   double reach2 = reach * reach;
-                  double hole2 = HOLE_RADIUS * HOLE_RADIUS;
+                  double hole2 = radius * radius;
 
                   int absorbed = 0;
                   for (int i = 0; i < BLOCK_ATTEMPTS_PER_TICK && absorbed < BLOCK_MAX_PER_TICK; i++) {
@@ -323,7 +374,6 @@ jobs:
                       int groupId = nextGroupId++;
                       int remaining = BLOCK_MAX_PER_TICK - absorbed;
 
-                      // 0.35 概率整片拔起：和这一格连在一起的一组方块当成一个整体被吸走
                       if (level.getRandom().nextFloat() < CLUSTER_CHANCE) {
                           for (BlockPos bp : gatherCluster(level, player, pos, Math.min(CLUSTER_MAX, remaining))) {
                               absorbOne(level, player, bp, groupId);
@@ -339,7 +389,6 @@ jobs:
               private static boolean canAbsorb(ServerLevel level, ServerPlayer player, BlockPos pos) {
                   if (!level.isLoaded(pos)) return false;
 
-                  // 玩家脚下那一圈（水平 1.5 格内、不高于玩家脚底）不吸，避免把玩家脚下挖空
                   double hx = pos.getX() + 0.5D - player.getX();
                   double hz = pos.getZ() + 0.5D - player.getZ();
                   if (pos.getY() <= player.getBlockY() && hx * hx + hz * hz <= 2.25D) return false;
@@ -356,14 +405,12 @@ jobs:
                   BlockState state = level.getBlockState(pos);
                   level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
 
-                  // 告诉客户端这一格被吸走了：同一个 groupId 的方块在客户端会当成一个整体飞向黑洞
                   PacketDistributor.sendToPlayersTrackingEntityAndSelf(player,
                       new DevourNetwork.BlockPullFx(groupId, player.getId(), Block.getId(state), pos.asLong()));
 
                   onBlockAbsorbed(player);
               }
 
-              // 从起点按 6 邻域广搜，收集连在一起的一组可吸方块
               private static List<BlockPos> gatherCluster(ServerLevel level, ServerPlayer player, BlockPos start, int max) {
                   List<BlockPos> out = new ArrayList<>();
                   ArrayDeque<BlockPos> queue = new ArrayDeque<>();
@@ -422,11 +469,15 @@ jobs:
                       new DevourNetwork.LevelFx(player.getId(), lvl));
               }
 
-              private static void applyLevel(ServerPlayer player, int lvl) {
+              public static void applyLevel(ServerPlayer player, int lvl) {
+                  var ab = player.getAbilities();
                   if (lvl >= 5) {
-                      var ab = player.getAbilities();
-                      if (!ab.mayfly) {
-                          ab.mayfly = true;
+                      ab.mayfly = true;
+                      player.onUpdateAbilities();
+                  } else if (!player.isCreative() && !player.isSpectator()) {
+                      if (ab.mayfly || ab.flying) {
+                          ab.mayfly = false;
+                          ab.flying = false;
                           player.onUpdateAbilities();
                       }
                   }
@@ -435,7 +486,6 @@ jobs:
                   }
               }
 
-              // 1 点饱食度 -> 满则转 1 点饱和度 -> 饱和也满转 1 点生命值
               private static void feed(ServerPlayer player) {
                   var food = player.getFoodData();
                   int lv = food.getFoodLevel();
@@ -449,7 +499,6 @@ jobs:
                   }
               }
 
-              // 10 级：死亡时牺牲 2 级复活，之后要重新升到 10 级才能再用
               @SubscribeEvent
               public static void onLivingDeath(LivingDeathEvent event) {
                   if (!(event.getEntity() instanceof ServerPlayer player)) return;
@@ -491,7 +540,6 @@ jobs:
           @EventBusSubscriber(modid = PureDevourMod.MODID, bus = EventBusSubscriber.Bus.MOD)
           public class DevourNetwork {
 
-              // 服务器 -> 客户端：谁放的黑洞、半径、存在多久、缩小多久
               public record BlackHoleFx(int ownerId, float radius, int lifeTicks, int shrinkTicks) implements CustomPacketPayload {
                   public static final CustomPacketPayload.Type<BlackHoleFx> TYPE =
                       new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(PureDevourMod.MODID, "black_hole_fx"));
@@ -510,7 +558,6 @@ jobs:
                   }
               }
 
-              // 服务器 -> 客户端：玩家当前黑洞等级（20 级用来显示命令方块）
               public record LevelFx(int playerId, int level) implements CustomPacketPayload {
                   public static final CustomPacketPayload.Type<LevelFx> TYPE =
                       new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(PureDevourMod.MODID, "level_fx"));
@@ -527,7 +574,6 @@ jobs:
                   }
               }
 
-              // 服务器 -> 客户端：某个方块被吸走了，给客户端做飞行消失的动画
               public record BlockPullFx(int groupId, int ownerId, int stateId, long pos) implements CustomPacketPayload {
                   public static final CustomPacketPayload.Type<BlockPullFx> TYPE =
                       new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(PureDevourMod.MODID, "block_pull_fx"));
@@ -645,7 +691,6 @@ jobs:
                   }
               }
 
-              // 同一 groupId 的方块组成一个整体，一起飞向黑洞
               public static final class Group {
                   public final int ownerId;
                   public final long startTick;
@@ -757,11 +802,11 @@ jobs:
           import com.example.puredevour.PureDevourMod;
           import com.mojang.blaze3d.vertex.PoseStack;
           import com.mojang.blaze3d.vertex.VertexConsumer;
+          import com.mojang.math.Axis;
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.renderer.MultiBufferSource;
           import net.minecraft.client.renderer.RenderType;
           import net.minecraft.client.renderer.texture.OverlayTexture;
-          import com.mojang.math.Axis;
           import net.minecraft.resources.ResourceLocation;
           import net.minecraft.util.Mth;
           import net.minecraft.world.entity.Entity;
@@ -835,20 +880,18 @@ jobs:
                       ClientBlackHoles.cleanup(gameTime);
                   }
 
-                  // 20 级：玩家胸口前 1.5 格的小号脉冲命令方块
                   for (Map.Entry<Integer, Integer> e : ClientLevels.all().entrySet()) {
                       if (e.getValue() < 20) continue;
 
                       Entity owner = mc.level.getEntity(e.getKey());
                       if (owner == null) continue;
 
-                      // 位置：玩家模型从下往上 1.5 格高（胸口），水平朝向前方 0.3 格 = 身体前表面
-                      // 方块 0.8 格大、中心落在身体表面 -> 一半在身体里、一半露在胸口
                       float yaw = Mth.rotLerp(partial, owner.yRotO, owner.getYRot());
                       double yawRad = Math.toRadians(yaw);
-                      double bx = owner.getX() - Math.sin(yawRad) * 0.3D;
-                      double by = owner.getY() + 1.5D;
-                      double bz = owner.getZ() + Math.cos(yawRad) * 0.3D;
+                      double forward = 0.3D;
+                      double bx = owner.getX() - Math.sin(yawRad) * forward;
+                      double by = owner.getY() + 1.15D;
+                      double bz = owner.getZ() + Math.cos(yawRad) * forward;
 
                       pose.pushPose();
                       pose.translate(bx - cam.x, by - cam.y, bz - cam.z);
@@ -856,9 +899,8 @@ jobs:
                       pose.translate(-0.5D, -0.5D, -0.5D);
                       mc.getBlockRenderer().renderSingleBlock(COMMAND_BLOCK, pose, buffers, FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
                       pose.popPose();
-                  }
+               }
 
-                  // 被引力拉起的方块：同一组当成一个整体，从原位加速飞向黑洞中心，边转边消失，大小不变
                   for (ClientBlockPulls.Group group : ClientBlockPulls.all()) {
                       float age = (gameTime - group.startTick) + partial;
                       if (age >= ClientBlockPulls.DURATION) continue;
@@ -884,8 +926,15 @@ jobs:
                       double tz = gz;
                       Entity owner = mc.level.getEntity(group.ownerId);
                       if (owner != null) {
+                          double targetRadius = HOLE_RADIUS;
+                          for (ClientBlackHoles.Hole h : holes) {
+                              if (h.ownerId == group.ownerId) {
+                                  targetRadius = h.radius;
+                                  break;
+                              }
+                          }
                           tx = owner.getX();
-                          ty = owner.getY() + owner.getBbHeight() + HEAD_GAP + HOLE_RADIUS;
+                          ty = owner.getY() + owner.getBbHeight() + HEAD_GAP + targetRadius;
                           tz = owner.getZ();
                       }
 
@@ -1007,9 +1056,9 @@ jobs:
 
           [[mods]]
           modId="puredevour"
-          version="1.3.4"
+          version="1.3.7"
           displayName="Pure Devour"
-          description='''按技能键在头顶生成半径10格的黑洞（下缘离头顶2格）：吸引并吞噬20格内生物、随机吸取周围方块，被吸走的东西不掉落；每只生物+1饱食度、每10个方块+1饱食度（满则转饱和度，饱和满则回血），每50只+1生命上限（无上限）；每200只生物或2000个方块升1级（最高20级，10级后吸力/距离/时间不再提升），每级+2格拉取距离、+0.5秒持续（基础5秒）；5级获得飞行，10级死亡时牺牲2级复活，20级胸口出现0.8格的脉冲命令方块。'''
+          description='''按技能键在头顶生成黑洞（下缘离头顶2格，半径随有效等级每级+1格，0级10格，10级及以上20格）：吸引并吞噬范围内生物、随机吸取周围方块，被吸走的东西不掉落；每只生物+1饱食度、每10个方块+1饱食度（满则转饱和度，饱和满则回血），每50只+1生命上限；每200只生物或2000个方块升1级（最高20级，10级后吸力/距离/时间不再提升），每级+2格拉取距离、+0.5秒持续（基础5秒）；5级获得创造飞行能力，10级死亡时牺牲2级复活，20级胸口正嵌固定0.8格命令方块。可用 /pdlevel <0-20> 直接设置等级。'''
 
           [[dependencies.puredevour]]
           modId="neoforge"
