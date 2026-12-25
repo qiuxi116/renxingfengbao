@@ -65,7 +65,7 @@ jobs:
           }
 
           neoForge {
-              version = '21.3.368'
+              version = '21.1.268'
               runs {
                   client { client() }
                   server { server() }
@@ -1014,7 +1014,7 @@ jobs:
           [[dependencies.puredevour]]
           modId="neoforge"
           type="required"
-          versionRange="[21.3.3,)"
+          versionRange="[21.1.2,)"
           ordering="NONE"
           side="BOTH"
 
