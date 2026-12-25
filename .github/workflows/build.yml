@@ -54,7 +54,7 @@ jobs:
               id 'net.neoforged.moddev' version '2.0.78'
           }
 
-          version = '1.3.7'
+          version = '1.3.8'
           group = 'com.example.puredevour'
           base { archivesName = 'puredevour' }
 
@@ -84,7 +84,7 @@ jobs:
           @Mod(PureDevourMod.MODID)
           public class PureDevourMod {
               public static final String MODID = "puredevour";
-              public static final String VERSION = "1.3.7";
+              public static final String VERSION = "1.3.8";
 
               public PureDevourMod() {
                   System.out.println("[PureDevour] 模组已加载，版本 " + VERSION);
@@ -832,7 +832,7 @@ jobs:
               private static final int FULL_BRIGHT = 0xF000F0;
               private static final double HEAD_GAP = 2.0D;
               private static final double HOLE_RADIUS = 10.0D;
-              private static final float COMMAND_BLOCK_SCALE = 0.8F;
+              private static final float COMMAND_BLOCK_SCALE = 0.35F;
 
               @SubscribeEvent
               public static void onRenderStage(RenderLevelStageEvent event) {
@@ -888,9 +888,9 @@ jobs:
 
                       float yaw = Mth.rotLerp(partial, owner.yRotO, owner.getYRot());
                       double yawRad = Math.toRadians(yaw);
-                      double forward = 0.3D;
+                      double forward = 0.13D;
                       double bx = owner.getX() - Math.sin(yawRad) * forward;
-                      double by = owner.getY() + 1.15D;
+                      double by = owner.getY() + 1.125D;
                       double bz = owner.getZ() + Math.cos(yawRad) * forward;
 
                       pose.pushPose();
@@ -899,7 +899,7 @@ jobs:
                       pose.translate(-0.5D, -0.5D, -0.5D);
                       mc.getBlockRenderer().renderSingleBlock(COMMAND_BLOCK, pose, buffers, FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
                       pose.popPose();
-               }
+            }
 
                   for (ClientBlockPulls.Group group : ClientBlockPulls.all()) {
                       float age = (gameTime - group.startTick) + partial;
@@ -1056,9 +1056,9 @@ jobs:
 
           [[mods]]
           modId="puredevour"
-          version="1.3.7"
+          version="1.3.8"
           displayName="Pure Devour"
-          description='''按技能键在头顶生成黑洞（下缘离头顶2格，半径随有效等级每级+1格，0级10格，10级及以上20格）：吸引并吞噬范围内生物、随机吸取周围方块，被吸走的东西不掉落；每只生物+1饱食度、每10个方块+1饱食度（满则转饱和度，饱和满则回血），每50只+1生命上限；每200只生物或2000个方块升1级（最高20级，10级后吸力/距离/时间不再提升），每级+2格拉取距离、+0.5秒持续（基础5秒）；5级获得创造飞行能力，10级死亡时牺牲2级复活，20级胸口正嵌固定0.8格命令方块。可用 /pdlevel <0-20> 直接设置等级。'''
+          description='''按技能键在头顶生成黑洞（下缘离头顶2格，半径随有效等级每级+1格，0级10格，10级及以上20格）：吸引并吞噬范围内生物、随机吸取周围方块，被吸走的东西不掉落；每只生物+1饱食度、每10个方块+1饱食度（满则转饱和度，饱和满则回血），每50只+1生命上限；每200只生物或2000个方块升1级（最高20级，10级后吸力/距离/时间不再提升），每级+2格拉取距离、+0.5秒持续（基础5秒）；5级获得创造飞行能力，10级死亡时牺牲2级复活，20级胸口正嵌固定0.35格脉冲命令方块。可用 /pdlevel <0-20> 直接设置等级。'''
 
           [[dependencies.puredevour]]
           modId="neoforge"
